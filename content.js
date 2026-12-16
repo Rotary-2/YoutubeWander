@@ -166,17 +166,38 @@
     return items;
   }
 
-  let tick;
-  function reset(){
+  let tick, returning=performance.getEntriesByType('navigation')[0]?.type==='back_forward';
+  let lastY=0, leaving=false;
+  function rememberPosition(){
+    const generation=root.dataset.ytwGeneration;
+    if(!generation || !document.querySelector('[data-ytw-grid]')) return;
+    const ids=Array.from(document.querySelectorAll('[data-ytw-id]'),n=>n.dataset.ytwId);
+    send({type:'position',generation,y:lastY,ids});
+  }
+  window.addEventListener('scroll',()=>{
+    if(!leaving && location.pathname==='/' && root.dataset.ytwGeneration) lastY=scrollY;
+  },{passive:true});
+  window.addEventListener('click',e=>{
+    if(e.target.closest?.('[data-ytw-id]')){
+      lastY=scrollY;
+      rememberPosition();
+    }
+  },true);
+  window.addEventListener('pagehide',rememberPosition);
+  window.addEventListener('popstate',()=>{returning=location.pathname==='/';},true);
+  function pauseHome(){
     reveal(false);
     overlays.disconnect();
-    progress.clear();
     clearInterval(tick);
     delete root.dataset.ytwGeneration;
-    root.classList.remove('ytw-active');
-    document.querySelectorAll('[data-ytw-container]').forEach(n=>n.remove());
     views.disconnect();
     stopShortsAutoNext();
+  }
+  function reset(){
+    pauseHome();
+    progress.clear();
+    root.classList.remove('ytw-active');
+    document.querySelectorAll('[data-ytw-container]').forEach(n=>n.remove());
   }
   function conflict(){
     if(!document.querySelector('#ydx-feed')) return false;
@@ -184,23 +205,10 @@
     send({type:'conflict'});
     return true;
   }
-  async function start(){
-    reset();
-    if(!active) return;
-    startShortsAutoNext();
-    if(!isHome() || location.pathname!=='/' || conflict()) return;
-    prepareHome();
-    overlays.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['href','data-ytw-id']});
-    scanProgress();
-    const generation=crypto.randomUUID();
-    root.dataset.ytwGeneration=generation;
-    const current=()=>root.dataset.ytwGeneration===generation;
+  async function loadContext(){
     const {autoInterest=true,watched={},plays=[]}=await chrome.storage.local.get(['autoInterest','watched','plays']);
-    if(!current()) return;
     const [channels,uploads,recent=[]]=await Promise.all(
       ['channels','subscriptions',...(autoInterest?['history']:[])].map(name=>feed(name).catch(()=>[])));
-    if(!current() || conflict()) return;
-    scanProgress();
     const subCards=uploads.filter(x=>x?.contentId);
     const ids=subCards.map(x=>x.metadata?.lockupMetadataViewModel?.image?.decoratedAvatarViewModel?.rendererContext?.commandContext?.onTap?.innertubeCommand?.browseEndpoint?.browseId);
     const history=new Map();
@@ -209,13 +217,53 @@
       if(id && !history.has(id)) history.set(id,{id,title:x.title||x.metadata?.lockupMetadataViewModel?.title?.content||''});
       if(history.size>=40) break;
     }
-    const request={type:'home',generation,cursors:{},progress:[...progress],history:[...history.values()],
-      channels:[...new Set([...channels,...ids].filter(x=>typeof x==='string'))],subCards,prior:[],page:0};
+    return {history:[...history.values()],channels:[...new Set([...channels,...ids].filter(x=>typeof x==='string'))],subCards};
+  }
+  function observeCards(){
+    root.classList.add('ytw-active');
+    for(const n of document.querySelectorAll('[data-ytw-id]:not([data-ytw-observed])')){
+      n.dataset.ytwObserved='1';
+      views.observe(n);
+    }
+  }
+  async function start(){
+    leaving=false;
+    reset();
+    if(!active) return;
+    startShortsAutoNext();
+    if(!isHome() || location.pathname!=='/' || conflict()) return;
+    const resume=returning;
+    returning=false;
+    prepareHome();
+    overlays.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['href','data-ytw-id']});
+    scanProgress();
+    const generation=crypto.randomUUID();
+    root.dataset.ytwGeneration=generation;
+    const current=()=>root.dataset.ytwGeneration===generation;
+    const saved=await send({type:resume?'resume':'context',generation});
+    if(!current()) return;
+    const context=saved?.context || await loadContext();
+    if(!current() || conflict()) return;
+    const request={type:'home',generation,cursors:saved?.cursors||{},...context,prior:saved?.prior||[],page:saved?.page||0};
+    if(saved?.context){
+      loadContext().then(fresh=>{if(current()) Object.assign(request,fresh);});
+    }
+    if(saved?.prior){
+      scanProgress();
+      observeCards();
+      reveal(false);
+      lastY=saved.y;
+      const restore=()=>{if(current()) window.scrollTo({top:saved.y,behavior:'instant'});};
+      restore();
+      requestAnimationFrame(()=>requestAnimationFrame(restore));
+    }
     let busy=false, retry=0, misses=0;
     async function more(){
       if(!current() || conflict() || busy || document.hidden || Date.now()<retry) return;
       const grid=document.querySelector('[data-ytw-grid]');
-      if(grid && grid.getBoundingClientRect().bottom>innerHeight*3) return;
+      // Keep the prefetched page available for refresh until we are actually
+      // close to the end. Returning to the middle must not consume it.
+      if(grid && grid.getBoundingClientRect().bottom>innerHeight*1.5) return;
       request.progress=[...progress];
       busy=true;
       const result=await send(request);
@@ -233,13 +281,10 @@
       }
       misses=0;
       request.prior.push(...added);
-      root.classList.add('ytw-active');
+      observeCards();
       reveal(true);
-      for(const n of document.querySelectorAll('[data-ytw-id]:not([data-ytw-observed])')){
-        n.dataset.ytwObserved='1';
-        views.observe(n);
-      }
       if(result.blocked) retry=Date.now()+300000;
+      else send({...request,type:'warm',prior:[],subCards:[],channels:[]});
     }
     tick=setInterval(more,600);
     more();
@@ -256,8 +301,12 @@
     }
   },true);
   window.addEventListener('yt-navigate-start',()=>{
-    reset();
-    if(active && location.pathname==='/') prepareHome();
+    if(!active) return;
+    leaving=true;
+    rememberPosition();
+    // Keep the clicked node and its neighbours mounted until the route changes.
+    pauseHome();
+    if(location.pathname==='/' && !document.querySelector('[data-ytw-grid]')) prepareHome();
   });
   window.addEventListener('yt-navigate-finish',()=>{
     if(active && location.pathname==='/' && root.dataset.ytwGeneration) return;

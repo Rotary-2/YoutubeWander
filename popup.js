@@ -28,9 +28,8 @@ get('auto').onchange=async()=>{
 };
 document.querySelector('form').onsubmit=async e=>{
   e.preventDefault();
-  await session.remove('status');
   await local.set({refreshAt:Date.now()});
-  get('note').textContent='正在重新获取候选。';
+  get('note').textContent='正在切换到下一批推荐。';
 };
 get('clear').onclick=async()=>{
   await session.clear();
@@ -39,5 +38,8 @@ get('clear').onclick=async()=>{
   display();
 };
 chrome.storage.onChanged.addListener((changes,area)=>{
-  if(area==='session' && changes.status) display();
+  if(area==='session' && changes.status){
+    if(changes.status.newValue) get('note').textContent='';
+    display();
+  }
 });
