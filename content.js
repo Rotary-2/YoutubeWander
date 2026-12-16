@@ -88,6 +88,60 @@
   const isShorts=()=>location.pathname.startsWith('/shorts/');
   const send=m=>chrome.runtime.sendMessage(m).catch(()=>null);
   const root=document.documentElement;
+  let fallback, restoration;
+  function prepareHome(){
+    root.classList.add('ytw-loading');
+    restoration ??= history.scrollRestoration;
+    history.scrollRestoration='manual';
+    window.scrollTo({top:0,behavior:'instant'});
+    clearTimeout(fallback);
+    fallback=setTimeout(()=>reveal(false),25000);
+  }
+  function reveal(fresh){
+    clearTimeout(fallback);
+    const loading=root.classList.contains('ytw-loading');
+    root.classList.remove('ytw-loading');
+    if(fresh && loading) window.scrollTo({top:0,behavior:'instant'});
+    if(restoration!==undefined) history.scrollRestoration=restoration;
+    restoration=undefined;
+  }
+  if(location.pathname==='/') prepareHome();
+
+  // YouTube attaches resume overlays asynchronously, including on cards that
+  // have already passed the initial data checks. Remove the video itself.
+  const barSelector=[
+    'ytd-thumbnail-overlay-resume-playback-renderer',
+    'yt-thumbnail-overlay-progress-bar-view-model',
+    'yt-thumbnail-overlay-progress-bar-renderer',
+    'yt-thumbnail-progress-bar-view-model',
+    '[class*="ThumbnailOverlayProgressBarHost"]',
+    '[class*="ThumbnailProgressBarHost"]',
+    '.yt-thumbnail-overlay-progress-bar-view-model'
+  ].join(',');
+  const progress=new Set();
+  function scanProgress(){
+    const added=[];
+    for(const bar of document.querySelectorAll(barSelector)){
+      const item=bar.closest('ytd-rich-item-renderer');
+      if(!item?.closest('ytd-browse[page-subtype="home"]')) continue;
+      const href=item.querySelector('a[href*="/watch?"]')?.href;
+      const id=item.dataset.ytwId || (href && new URL(href).searchParams.get('v'));
+      if(id && !progress.has(id)){
+        progress.add(id);
+        added.push(id);
+      }
+    }
+    if(added.length) send({type:'progress',ids:added});
+    for(const item of document.querySelectorAll('[data-ytw-id]')){
+      if(!progress.has(item.dataset.ytwId)) continue;
+      views.unobserve(item);
+      item.remove();
+    }
+  }
+  const overlays=new MutationObserver(records=>{
+    if(records.some(r=>r.target.closest?.('ytd-rich-item-renderer') ||
+      [...r.addedNodes].some(n=>n.matches?.(barSelector) || n.querySelector?.(barSelector)))) scanProgress();
+  });
   const views=new IntersectionObserver(entries=>{
     const ids=entries.filter(e=>e.intersectionRatio>=0.6).map(e=>{
       views.unobserve(e.target);
@@ -114,7 +168,9 @@
 
   let tick;
   function reset(){
-
+    reveal(false);
+    overlays.disconnect();
+    progress.clear();
     clearInterval(tick);
     delete root.dataset.ytwGeneration;
     root.classList.remove('ytw-active');
@@ -133,6 +189,9 @@
     if(!active) return;
     startShortsAutoNext();
     if(!isHome() || location.pathname!=='/' || conflict()) return;
+    prepareHome();
+    overlays.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['href','data-ytw-id']});
+    scanProgress();
     const generation=crypto.randomUUID();
     root.dataset.ytwGeneration=generation;
     const current=()=>root.dataset.ytwGeneration===generation;
@@ -141,11 +200,7 @@
     const [channels,uploads,recent=[]]=await Promise.all(
       ['channels','subscriptions',...(autoInterest?['history']:[])].map(name=>feed(name).catch(()=>[])));
     if(!current() || conflict()) return;
-    const progress=new Set();
-    for(const bar of document.querySelectorAll('ytd-thumbnail-overlay-resume-playback-renderer,yt-thumbnail-overlay-progress-bar-view-model,.ytThumbnailOverlayProgressBarHost')) {
-      const href=bar.closest('ytd-rich-item-renderer')?.querySelector('a[href*="/watch?"]')?.href;
-      if (href) progress.add(new URL(href).searchParams.get('v'));
-    }
+    scanProgress();
     const subCards=uploads.filter(x=>x?.contentId);
     const ids=subCards.map(x=>x.metadata?.lockupMetadataViewModel?.image?.decoratedAvatarViewModel?.rendererContext?.commandContext?.onTap?.innertubeCommand?.browseEndpoint?.browseId);
     const history=new Map();
@@ -161,20 +216,25 @@
       if(!current() || conflict() || busy || document.hidden || Date.now()<retry) return;
       const grid=document.querySelector('[data-ytw-grid]');
       if(grid && grid.getBoundingClientRect().bottom>innerHeight*3) return;
+      request.progress=[...progress];
       busy=true;
       const result=await send(request);
       if(!current()) return;
       busy=false;
       if(result?.cursors) request.cursors=result.cursors;
       request.page++;
-      if(!result?.added?.length){
+      scanProgress();
+      const added=result?.added?.filter(c=>!progress.has(c.id));
+      if(!added?.length){
+        if(!request.prior.length && (result?.blocked || !result?.added)) reveal(false);
         misses++;
         retry=Date.now()+(result?.blocked?300000:Math.min(60000,4000*misses));
         return;
       }
       misses=0;
-      request.prior.push(...result.added);
+      request.prior.push(...added);
       root.classList.add('ytw-active');
+      reveal(true);
       for(const n of document.querySelectorAll('[data-ytw-id]:not([data-ytw-observed])')){
         n.dataset.ytwObserved='1';
         views.observe(n);
@@ -195,8 +255,14 @@
       send({type:'watch',id,title});
     }
   },true);
-  window.addEventListener('yt-navigate-start',reset);
-  window.addEventListener('yt-navigate-finish',start);
+  window.addEventListener('yt-navigate-start',()=>{
+    reset();
+    if(active && location.pathname==='/') prepareHome();
+  });
+  window.addEventListener('yt-navigate-finish',()=>{
+    if(active && location.pathname==='/' && root.dataset.ytwGeneration) return;
+    start();
+  });
   chrome.storage.onChanged.addListener((changes,area)=>{
     if (area!=='local') return;
     if(changes.extensionActive) active=changes.extensionActive.newValue!==false;

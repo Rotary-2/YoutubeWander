@@ -27,11 +27,22 @@ function nextToken(data) {
   return sectionsOf(data).find(s=>s.continuationItemRenderer)?.continuationItemRenderer
     ?.continuationEndpoint?.continuationCommand?.token;
 }
+// Inspect the original payload before the search-to-lockup adapter drops overlays.
+function hasProgress(model){
+  if(!model || typeof model!=='object') return false;
+  for(const [name,value] of Object.entries(model)){
+    if(!value) continue;
+    if(/^(thumbnailOverlayResumePlaybackRenderer|thumbnailOverlayProgressBarViewModel|thumbnailProgressBarViewModel|progressBarViewModel|playbackProgressViewModel)$/i.test(name)) return true;
+    if(/^(percentDurationWatched|percentWatched|resumeTimeSeconds)$/i.test(name) && Number(value)>0) return true;
+    if(typeof value==='object' && hasProgress(value)) return true;
+  }
+  return false;
+}
 function searchCards(data,source) {
   const sections = sectionsOf(data);
   return sections.flatMap(s => s.itemSectionRenderer?.contents || []).flatMap(({videoRenderer:v}) => {
     if (!v || !validId(v.videoId) || v.videoId !== v.navigationEndpoint?.watchEndpoint?.videoId ||
-        !v.lengthText || v.upcomingEventData) return [];
+        !v.lengthText || v.upcomingEventData || hasProgress(v)) return [];
     const text = t => t?.simpleText || t?.runs?.map(r=>r.text).join('') || '';
     const row = (...parts) => ({metadataParts:parts.filter(Boolean).map(content=>({text:{content}}))});
     const title=text(v.title);
@@ -56,7 +67,7 @@ function searchCards(data,source) {
 }
 
 function card(l, source) {
-  if (l?.contentType !== 'LOCKUP_CONTENT_TYPE_VIDEO') return;
+  if (l?.contentType !== 'LOCKUP_CONTENT_TYPE_VIDEO' || hasProgress(l)) return;
   const id = l.contentId;
   const tap = x => x?.rendererContext?.commandContext?.onTap?.innertubeCommand;
   const action = tap(l);

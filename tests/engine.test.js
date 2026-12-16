@@ -88,3 +88,11 @@ test('reads search continuations with the same video identity checks',()=>{
   assert.equal(nextToken(data),'next-page');
   assert.equal(searchCards(data,'interest')[0].id,id);
 });
+test('watched overlays are rejected before converting search and related cards',()=>{
+  const v=video();
+  v.thumbnailOverlays=[{thumbnailOverlayResumePlaybackRenderer:{percentDurationWatched:47}}];
+  assert.deepEqual(searchCards(response(v),'interest'),[]);
+  const [item]=searchCards(response(video()),'today');
+  item.model.contentImage.thumbnailViewModel.overlays.push({thumbnailOverlayProgressBarViewModel:{progress:0.1}});
+  assert.equal(card(item.model,'sub'),undefined);
+});

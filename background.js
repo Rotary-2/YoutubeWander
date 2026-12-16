@@ -76,17 +76,23 @@ async function handle(m,tabId) {
     return;
   }
   if (m.type==='seen') return remember('seen',m.ids);
+  if (m.type==='progress') return remember('watched',m.ids);
   if (m.type!=='home') return;
 
   const history=autoInterest?m.history:[];
   const terms=topics(history);
-  const interest=terms[m.page%terms.length];
-  const anchor=history[m.page%history.length]?.id;
-  const {pool,failures}=await fetchPool(interest,tabId,m.page,validId(anchor)?anchor:null,m.cursors);
+  const key='lastHome:'+tabId;
+  const previous=(await session.get(key))[key];
+  const offset=previous?.generation===m.generation?previous.offset:(previous?.next||0);
+  const page=offset+m.page;
+  const interest=terms[page%terms.length];
+  const anchor=history[page%history.length]?.id;
+  const {pool,failures}=await fetchPool(interest,tabId,page,validId(anchor)?anchor:null,m.cursors);
   const settings=await local.get(['extensionActive','autoInterest','watched','seen']);
   if (settings.extensionActive===false || (settings.autoInterest!==false)!==autoInterest) return;
   const subCards=m.subCards.map(l=>card(l,'sub')).filter(Boolean);
-  const excluded=new Set([...m.progress,...history.map(x=>x.id)]);
+  const lastIds=previous?.generation===m.generation?previous.lastIds:(previous?.ids||[]);
+  const excluded=new Set([...m.progress,...history.map(x=>x.id),...lastIds]);
   const list=rank([...subCards,...pool].filter(c=>!excluded.has(c.id)),{
     ...settings,subscriptions:m.channels,prior:m.prior,limit:32,
     seed:crypto.getRandomValues(new Uint32Array(1))[0]
@@ -100,10 +106,12 @@ async function handle(m,tabId) {
   if(list.length && !added.length) failures.push('未能渲染原生卡片');
   const counts={};
   for(const c of all) counts[c.source]=(counts[c.source]||0)+1;
-  await session.set({status:{rendered:all.length,counts,errors:failures,channels:m.channels.length,
+  await session.set({[key]:{generation:m.generation,offset,next:page+1,lastIds,ids:all.length?all.map(c=>c.id):lastIds},
+    status:{rendered:all.length,counts,errors:failures,channels:m.channels.length,
     signals:history.length,topics:terms.length,page:m.page+1}});
   return {added,cursors:m.cursors,blocked:failures.some(e=>/HTTP (403|429)/.test(e))};
 }
+chrome.tabs.onRemoved.addListener(tabId=>session.remove('lastHome:'+tabId));
 chrome.runtime.onMessage.addListener((m,sender,reply)=>{
   if (!sender.tab || sender.origin!=='https://www.youtube.com') return;
   handle(m,sender.tab.id).then(result=>reply(result||{})).catch(async e=>{
