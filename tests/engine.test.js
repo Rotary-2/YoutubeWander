@@ -60,3 +60,31 @@ test('rotates languages and only sends an explicit interest',()=>{
   assert.equal(plan('現場')[2].query,'現場');
   assert.equal(new Set(pool.slice(0,8).map((_,i)=>plan('',i*3600000)[0].gl)).size,8);
 });
+test('interest requires independent videos and retains split Chinese names',()=>{
+  const {topics}=require('../engine');
+  const first={id:1,title:'李宇春 演唱会'};
+  assert.deepEqual(topics([first,first]),[]);
+  assert.deepEqual(topics([first,{id:2,title:'李宇春 北京'}]),['李宇春']);
+  assert.ok(topics([{id:3,title:'Taylor Swift London'},{id:4,title:'Taylor Swift Paris'}]).includes('taylor swift'));
+});
+test('new pages rotate queries, deduplicate IDs and enforce subscription spacing across pages',()=>{
+  assert.notDeepEqual(plan('',0,0),plan('',0,1));
+  assert.notDeepEqual(plan('',0,0),plan('',0,8));
+  const subs=pool.slice(0,5).map(p=>({...p,source:'sub',info:['1 day ago']}));
+  const prior=[];
+  for(let i=0;i<5;i++){
+    const batch=rank([...subs,...pool.slice(5)],{seed:i,limit:11,prior});
+    assert.equal(batch.length,11);
+    prior.push(...batch);
+  }
+  assert.equal(new Set(prior.map(x=>x.id)).size,55);
+  assert.deepEqual(prior.flatMap((x,i)=>x.source==='sub'?[i]:[]),[19,39]);
+});
+test('reads search continuations with the same video identity checks',()=>{
+  const {nextToken}=require('../engine');
+  const continuationItems=[{itemSectionRenderer:{contents:[{videoRenderer:video()}]}},
+    {continuationItemRenderer:{continuationEndpoint:{continuationCommand:{token:'next-page'}}}}];
+  const data={onResponseReceivedCommands:[{appendContinuationItemsAction:{continuationItems}}]};
+  assert.equal(nextToken(data),'next-page');
+  assert.equal(searchCards(data,'interest')[0].id,id);
+});

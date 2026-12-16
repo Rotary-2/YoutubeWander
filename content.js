@@ -104,28 +104,43 @@
     if (!match) return [];
     const items=[];
     JSON.parse(match[1],(key,value)=>{
+      if (name==='history' && key==='videoRenderer') items.push({id:value.videoId,title:value.title?.runs?.map(r=>r.text).join('')});
       if (key==='channelRenderer' || key==='gridChannelRenderer') items.push(value.channelId);
       if (key==='lockupViewModel' && value.contentType==='LOCKUP_CONTENT_TYPE_VIDEO') items.push(value);
       return value;
     });
     return items;
   }
+
+  let tick;
   function reset(){
+
+    clearInterval(tick);
     delete root.dataset.ytwGeneration;
     root.classList.remove('ytw-active');
-    window.dispatchEvent(new Event('ytw-reset'));
+    document.querySelectorAll('[data-ytw-container]').forEach(n=>n.remove());
     views.disconnect();
     stopShortsAutoNext();
+  }
+  function conflict(){
+    if(!document.querySelector('#ydx-feed')) return false;
+    reset();
+    send({type:'conflict'});
+    return true;
   }
   async function start(){
     reset();
     if(!active) return;
     startShortsAutoNext();
-    if(!isHome() || location.pathname!=='/') return;
+    if(!isHome() || location.pathname!=='/' || conflict()) return;
     const generation=crypto.randomUUID();
     root.dataset.ytwGeneration=generation;
-    const [channels,uploads]=await Promise.all(['channels','subscriptions'].map(name=>feed(name).catch(()=>[])));
-    if(root.dataset.ytwGeneration!==generation) return;
+    const current=()=>root.dataset.ytwGeneration===generation;
+    const {autoInterest=true,watched={},plays=[]}=await chrome.storage.local.get(['autoInterest','watched','plays']);
+    if(!current()) return;
+    const [channels,uploads,recent=[]]=await Promise.all(
+      ['channels','subscriptions',...(autoInterest?['history']:[])].map(name=>feed(name).catch(()=>[])));
+    if(!current() || conflict()) return;
     const progress=new Set();
     for(const bar of document.querySelectorAll('ytd-thumbnail-overlay-resume-playback-renderer,yt-thumbnail-overlay-progress-bar-view-model,.ytThumbnailOverlayProgressBarHost')) {
       const href=bar.closest('ytd-rich-item-renderer')?.querySelector('a[href*="/watch?"]')?.href;
@@ -133,25 +148,59 @@
     }
     const subCards=uploads.filter(x=>x?.contentId);
     const ids=subCards.map(x=>x.metadata?.lockupMetadataViewModel?.image?.decoratedAvatarViewModel?.rendererContext?.commandContext?.onTap?.innertubeCommand?.browseEndpoint?.browseId);
-    const result=await send({type:'home',generation,progress:[...progress],
-      channels:[...new Set([...channels,...ids].filter(x=>typeof x==='string'))],subCards});
-    if(root.dataset.ytwGeneration!==generation || !result?.rendered) return;
-    root.classList.add('ytw-active');
-    document.querySelectorAll('[data-ytw-id]').forEach(n=>views.observe(n));
+    const history=new Map();
+    if(autoInterest) for(const x of [...plays,...recent,...Object.keys(watched).reverse().map(id=>({id}))]){
+      const id=x?.contentId||x?.id;
+      if(id && !history.has(id)) history.set(id,{id,title:x.title||x.metadata?.lockupMetadataViewModel?.title?.content||''});
+      if(history.size>=40) break;
+    }
+    const request={type:'home',generation,cursors:{},progress:[...progress],history:[...history.values()],
+      channels:[...new Set([...channels,...ids].filter(x=>typeof x==='string'))],subCards,prior:[],page:0};
+    let busy=false, retry=0, misses=0;
+    async function more(){
+      if(!current() || conflict() || busy || document.hidden || Date.now()<retry) return;
+      const grid=document.querySelector('[data-ytw-grid]');
+      if(grid && grid.getBoundingClientRect().bottom>innerHeight*3) return;
+      busy=true;
+      const result=await send(request);
+      if(!current()) return;
+      busy=false;
+      if(result?.cursors) request.cursors=result.cursors;
+      request.page++;
+      if(!result?.added?.length){
+        misses++;
+        retry=Date.now()+(result?.blocked?300000:Math.min(60000,4000*misses));
+        return;
+      }
+      misses=0;
+      request.prior.push(...result.added);
+      root.classList.add('ytw-active');
+      for(const n of document.querySelectorAll('[data-ytw-id]:not([data-ytw-observed])')){
+        n.dataset.ytwObserved='1';
+        views.observe(n);
+      }
+      if(result.blocked) retry=Date.now()+300000;
+    }
+    tick=setInterval(more,600);
+    more();
   }
   const logged=new Set();
   document.addEventListener('timeupdate',e=>{
     if (!active || location.pathname!=='/watch' || e.target.tagName!=='VIDEO' ||
         e.target.currentTime<5 || e.target.closest('.ad-showing')) return;
     const id=new URL(location.href).searchParams.get('v');
-    if (id && !logged.has(id)) {logged.add(id);send({type:'watch',id});}
+    if(id && !logged.has(id)){
+      logged.add(id);
+      const title=document.querySelector('ytd-watch-metadata h1')?.textContent?.trim();
+      send({type:'watch',id,title});
+    }
   },true);
   window.addEventListener('yt-navigate-start',reset);
   window.addEventListener('yt-navigate-finish',start);
   chrome.storage.onChanged.addListener((changes,area)=>{
     if (area!=='local') return;
     if(changes.extensionActive) active=changes.extensionActive.newValue!==false;
-    if (changes.extensionActive || changes.interest || changes.refreshAt) start();
+    if (changes.extensionActive || changes.autoInterest || changes.refreshAt) start();
   });
   active=false;
   chrome.storage.local.get('extensionActive').then(data=>{

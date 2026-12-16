@@ -1,9 +1,15 @@
-/* Only applies while the replacement feed is active on the YouTube home page. */
+/* Keep the original feed intact for instant restoration, including continuations. */
+[data-ytw-grid] ~ #contents { display:none !important; }
+[data-ytw-container] {
+  display:flex;
+  flex-wrap:wrap;
+  justify-content:flex-start;
+  width:100%;
+  max-width:var(--ytd-rich-grid-max-width,100%);
+  margin-inline:auto;
+}
+[data-ytw-batch]:not([data-ytw-id]) { visibility:hidden !important; }
+[data-ytw-grid] > [data-ytw-id] { margin-inline: 8px !important; }
 html.ytw-active ytd-browse[page-subtype="home"] ytd-banner-promo-renderer,
 html.ytw-active ytd-browse[page-subtype="home"] ytd-statement-banner-renderer,
-html.ytw-active ytd-browse[page-subtype="home"] ytd-in-feed-ad-layout-renderer,
-html.ytw-active ytd-browse[page-subtype="home"] ytd-ad-slot-renderer,
-html.ytw-active ytd-browse[page-subtype="home"] ytd-display-ad-renderer,
-html.ytw-active ytd-browse[page-subtype="home"] ytd-promoted-video-renderer {
-  display: none !important;
-}
+html.ytw-active ytd-browse[page-subtype="home"] ytd-ad-slot-renderer { display:none !important; }

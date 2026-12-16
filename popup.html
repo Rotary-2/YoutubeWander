@@ -12,11 +12,9 @@ button:first-child{background:#17634e;color:white}footer{margin:14px 0}a{color:i
 <header><strong>YoutubeWander</strong><label><input type="checkbox" id="enabled"> 启用</label></header>
 <p id="status">正在读取…</p>
 <form>
-<label for="interest">想探索的主题（选填）</label>
-<input type="text" maxlength="80" id="interest" placeholder="例如 歌手名 + 城市 + 饭拍">
-<small>主题会提交给 YouTube 搜索。留空时只用公共搜索、关联推荐和近期订阅。观看与曝光记录仅保存在本机。</small>
-<footer><button>保存并换一批</button><button type="button" id="clear">清除本地记录</button></footer>
-</form>
+<label><input type="checkbox" id="auto"> 根据近期观看自动探索</label>
+<small>在本机分析近期 YouTube 观看标题。仅向 YouTube 查询重复主题和关联视频，关闭后仍会过滤本地已看记录。</small>
+<footer><button>换一批</button><button type="button" id="clear">清除本地记录</button></footer></form>
 <small id="note" role="status"></small>
-<small>3.0 预览版 · <a href="THIRD_PARTY_NOTICES.txt" target="_blank">开源致谢</a> · <a href="vendor/Reborn.LICENSE.txt" target="_blank">MIT 许可</a></small>
+<small>3.1 预览版 · <a href="THIRD_PARTY_NOTICES.txt" target="_blank">开源致谢</a> · <a href="vendor/Reborn.LICENSE.txt" target="_blank">MIT 许可</a></small>
 <script src="popup.js"></script></html>

@@ -3,7 +3,7 @@ importScripts('vendor/reborn.js','engine.js','native.js');
 
 const local = chrome.storage.local;
 const session = chrome.storage.session;
-const pending = new Map();
+
 const pause = ms => new Promise(resolve => setTimeout(resolve,ms));
 let lastRequest=0;
 let serial=Promise.resolve();
@@ -26,12 +26,18 @@ function request(tabId,endpoint, gl, payload) {
   serial=job.catch(()=>{});
   return job;
 }
-async function fetchPool(interest,tabId) {
+async function fetchPool(interest,tabId,page,anchor,cursors) {
   const pool=[], failures=[];
-  const jobs=plan(interest);
+  const jobs=plan(interest,Date.now(),page);
   for (const {gl,query,params,source} of jobs) {
+    const key=JSON.stringify([source,gl,query,params]);
+    const continuation=cursors[key];
+    delete cursors[key];
     try {
-      const cards=searchCards(await request(tabId,'search',gl,{query,params}),source);
+      const data=await request(tabId,'search',gl,continuation?{continuation}:{query,params});
+      const cards=searchCards(data,source);
+      const next=nextToken(data);
+      if(next && next!==continuation) cursors[key]=next;
       if (!cards.length) throw Error('无有效卡片');
       pool.push(...cards);
     } catch(e) {
@@ -39,24 +45,15 @@ async function fetchPool(interest,tabId) {
       if (/HTTP (403|429)/.test(e.message)) break;
     }
   }
-  if (pool.length && !failures.length) {
+  if ((pool.length || anchor) && !failures.some(e=>/HTTP (403|429)/.test(e))) {
     const pick=pool[Math.floor(Math.random()*pool.length)];
     try {
-      const gl=jobs.find(j=>j.source===pick.source).gl;
-      pool.push(...related(await request(tabId,'next',gl,{videoId:pick.id}),'related').slice(0,8));
+      const gl=anchor?'HK':jobs.find(j=>j.source===pick.source).gl;
+      pool.push(...related(await request(tabId,'next',gl,{videoId:anchor||pick.id}),anchor&&!interest?'interest':'related').slice(0,10));
     } catch(e) { failures.push('related '+e.message); }
   }
-  const batch={interest,pool,failures,time:Date.now()};
-  await session.set({batch});
-  return batch;
+  return {pool,failures};
 }
-async function candidates(interest,tabId) {
-  const {batch}=await session.get('batch');
-  if (batch?.interest===interest && Date.now()-batch.time<(batch.pool.length?1800000:120000)) return batch;
-  if (!pending.has(interest)) pending.set(interest,fetchPool(interest,tabId).finally(()=>pending.delete(interest)));
-  return pending.get(interest);
-}
-
 let writes=Promise.resolve();
 function remember(key,ids) {
   writes=writes.catch(()=>{}).then(async()=>{
@@ -67,23 +64,45 @@ function remember(key,ids) {
   return writes;
 }
 async function handle(m,tabId) {
-  const {extensionActive=true,interest=''}=await local.get(['extensionActive','interest']);
+  const {extensionActive=true,autoInterest=true}=await local.get(['extensionActive','autoInterest']);
   if (!extensionActive) return;
-  if (m.type==='watch') return remember('watched',[m.id]);
+  if (m.type==='conflict') return session.set({status:{conflict:true}});
+  if (m.type==='watch') {
+    await remember('watched',[m.id]);
+    if(autoInterest && validId(m.id) && m.title){
+      const {plays=[]}=await local.get('plays');
+      await local.set({plays:[{id:m.id,title:m.title.slice(0,180)},...plays.filter(p=>p.id!==m.id)].slice(0,40)});
+    }
+    return;
+  }
   if (m.type==='seen') return remember('seen',m.ids);
   if (m.type!=='home') return;
-  const batch=await candidates(interest,tabId);
-  const settings=await local.get(['extensionActive','interest','watched','seen']);
-  if (settings.extensionActive===false || (settings.interest||'')!==interest) return;
+
+  const history=autoInterest?m.history:[];
+  const terms=topics(history);
+  const interest=terms[m.page%terms.length];
+  const anchor=history[m.page%history.length]?.id;
+  const {pool,failures}=await fetchPool(interest,tabId,m.page,validId(anchor)?anchor:null,m.cursors);
+  const settings=await local.get(['extensionActive','autoInterest','watched','seen']);
+  if (settings.extensionActive===false || (settings.autoInterest!==false)!==autoInterest) return;
   const subCards=m.subCards.map(l=>card(l,'sub')).filter(Boolean);
-  const excluded=new Set(m.progress);
-  const pool=[...subCards,...batch.pool].filter(c=>!excluded.has(c.id));
-  const list=rank(pool,{...settings,subscriptions:m.channels,seed:crypto.getRandomValues(new Uint32Array(1))[0]});
+  const excluded=new Set([...m.progress,...history.map(x=>x.id)]);
+  const list=rank([...subCards,...pool].filter(c=>!excluded.has(c.id)),{
+    ...settings,subscriptions:m.channels,prior:m.prior,limit:32,
+    seed:crypto.getRandomValues(new Uint32Array(1))[0]
+  });
   const [{result}={}]=await chrome.scripting.executeScript({
     target:{tabId},world:'MAIN',func:mountNative,args:[list.map(c=>c.model),m.generation]
   });
-  if (result) await session.set({status:{...result,available:batch.pool.length,errors:batch.failures,channels:m.channels.length,time:batch.time}});
-  return result;
+  if(!result) return;
+  const added=list.filter(c=>result.ids.includes(c.id)).map(({id,channel,source})=>({id,channel,source}));
+  const all=m.prior.concat(added);
+  if(list.length && !added.length) failures.push('未能渲染原生卡片');
+  const counts={};
+  for(const c of all) counts[c.source]=(counts[c.source]||0)+1;
+  await session.set({status:{rendered:all.length,counts,errors:failures,channels:m.channels.length,
+    signals:history.length,topics:terms.length,page:m.page+1}});
+  return {added,cursors:m.cursors,blocked:failures.some(e=>/HTTP (403|429)/.test(e))};
 }
 chrome.runtime.onMessage.addListener((m,sender,reply)=>{
   if (!sender.tab || sender.origin!=='https://www.youtube.com') return;

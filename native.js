@@ -1,62 +1,52 @@
-// This function runs in the page world. No extension credentials or storage are exposed.
+// Runs in the page world. Use YouTube's own card elements and grid sizing.
 async function mountNative(models,generation) {
-  const root=document.documentElement;
-  const current=()=>location.pathname==='/' && root.dataset.ytwGeneration===generation;
-  if (!current()) return;
-  const selector='ytd-browse[page-subtype="home"]:not([hidden]) ytd-rich-grid-renderer ytd-rich-item-renderer';
-  const slots=()=>Array.from(document.querySelectorAll(selector)).filter(node=>
-    node.data?.content?.lockupViewModel?.contentType==='LOCKUP_CONTENT_TYPE_VIDEO' &&
-    !node.hasAttribute('data-ytw-id'));
-  for(let i=0;current() && !slots().length && i<30;i++) await new Promise(r=>setTimeout(r,300));
-  if (!current()) return;
-  const originals=new Map();
-  function restore(node) {
-    const entry=originals.get(node);
-    if (!entry) return;
-    if (node.data===entry.replacement) node.data=entry.original;
-    delete node.dataset.ytwId;
-    originals.delete(node);
+  const current=()=>location.pathname==='/' && document.documentElement.dataset.ytwGeneration===generation;
+  const selector='ytd-browse[page-subtype="home"]:not([hidden]) ytd-rich-grid-renderer #contents > ytd-rich-item-renderer:not([data-ytw-batch])';
+  const wait=ms=>new Promise(r=>setTimeout(r,ms));
+  for(let i=0;current() && !document.querySelector(selector) && i<30;i++) await wait(300);
+  if(!current()) return;
+  const template=document.querySelector(selector);
+  if(!template) return {ids:[]};
+  // YouTube reconciles and removes unrecognised children of #contents.
+  // Keep our native cards in a sibling outside that managed child list.
+  const original=template.parentElement;
+  let grid=original.parentElement.querySelector(':scope > [data-ytw-grid]');
+  if(!grid){
+    grid=document.createElement('div');
+    grid.dataset.ytwContainer=generation;
+    original.before(grid);
   }
-  function cleanup() {
-    observer.disconnect();
-    for (const node of originals.keys()) restore(node);
-    window.removeEventListener('yt-navigate-start',cleanup);
-    window.removeEventListener('ytw-reset',cleanup);
-  }
-  const observer=new MutationObserver(()=>{ if(!current()) cleanup(); });
-  observer.observe(root,{attributes:true,attributeFilter:['data-ytw-generation']});
-  window.addEventListener('yt-navigate-start',cleanup);
-  window.addEventListener('ytw-reset',cleanup);
-  const targets=slots();
-  const rendered=new Set();
-  const links=node=>[...node.querySelectorAll('a[href*="/watch?"]')];
-  const videoId=a=>new URL(a.href,location.href).searchParams.get('v');
+  const pending=[];
   const normalize=t=>t.replace(/\s+/g,' ').trim();
-  const valid=(node,model)=>{
-    const anchors=links(node);
+  function valid(node,model){
+    const links=[...node.querySelectorAll('a[href*="/watch?"]')];
     const title=normalize(model.metadata.lockupMetadataViewModel.title.content);
-    return anchors.length && anchors.every(a=>videoId(a)===model.contentId) &&
-      anchors.some(a=>normalize(a.textContent)===title || normalize(a.title||'')===title);
-  };
-  // Only replace complete models. Never patch an href, thumbnail or title independently.
-  const untouched=new Set(targets.slice(models.length).map(n=>n.data.content.lockupViewModel.contentId));
-  for(const node of targets) {
-    if(!current() || !models.length) break;
-    const model=models.shift();
-    if (untouched.has(model.contentId)) continue;
-    const replacement={content:{lockupViewModel:model}};
-    originals.set(node,{original:node.data,replacement});
-    try {node.data=replacement;} catch {restore(node);}
+    return links.length && links.every(a=>new URL(a.href,location.href).searchParams.get('v')===model.contentId)
+      && links.some(a=>normalize(a.textContent)===title || normalize(a.title||'')===title);
   }
-  await new Promise(r=>setTimeout(r,800));
-  if(!current()) {cleanup();return;}
-  for(const [node,{replacement}] of originals) {
-    const model=replacement.content.lockupViewModel;
-    if(node.data!==replacement || !valid(node,model)) {restore(node);continue;}
+  for(const model of models){
+    const node=document.createElement('ytd-rich-item-renderer');
+    node.dataset.ytwBatch=generation;
+    node.className=template.className;
+    node.setAttribute('rendered-from-rich-grid','');
+    const data={content:{lockupViewModel:model}};
+    try {
+      node.data=data;
+      grid.append(node);
+      node.data=structuredClone(data);
+      pending.push({node,model});
+    } catch {node.remove();}
+  }
+  for(let i=0;i<10 && current() && pending.some(p=>!valid(p.node,p.model));i++) await wait(150);
+  const ids=[];
+  for(const {node,model} of pending){
+    if(!current() || !node.isConnected || !valid(node,model)){node.remove();continue;}
     node.dataset.ytwId=model.contentId;
-    rendered.add(model.contentId);
+    ids.push(model.contentId);
   }
-  if(!rendered.size) cleanup();
-  return {rendered:rendered.size,slots:targets.length};
+  if(!current()) return;
+  if(ids.length) grid.dataset.ytwGrid=generation;
+  else if(!grid.dataset.ytwGrid) grid.remove();
+  return {ids};
 }
 if(typeof module!=='undefined') module.exports=mountNative;
