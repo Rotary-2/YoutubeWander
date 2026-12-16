@@ -1,0 +1,19 @@
+YoutubeWander third-party notices
+
+Reborn for YouTube
+Copyright (c) 2026 Silkvain
+https://github.com/Silkvain/youtube-reborn
+Revision 8ddc62f678fd06142c1da861cefafbeef2155bfe
+MIT license reproduced in vendor/Reborn.LICENSE.txt.
+
+vendor/reborn.js adapts unitRandom, drawKey and drawOrder from
+src/core/ranker.ts and the sampling exponent from src/shared/constants.ts.
+The TypeScript types and module boundaries were changed for a plain JavaScript
+Manifest V3 worker. engine.js and content.js use the search filter, request
+format and renderer conventions described in src/content/innertube.ts.
+YoutubeWander supplies its own feed composition, native rendering and controls.
+No endorsement by or affiliation with Silkvain or YouTube is implied.
+
+The title overlap penalty is inspired by maximal marginal relevance
+(Carbonell and Goldstein, 1998). No LangChain, Gorse, GitRec, Transformers.js
+or pretrained model code or weights are included.

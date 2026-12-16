@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<title>YoutubeWander</title>
+<style>
+:root{color-scheme:light dark;font:14px/1.6 system-ui}body{width:308px;margin:18px}
+header,footer{display:flex;justify-content:space-between;align-items:center}
+strong{font-size:18px}p,small{opacity:.78}small{display:block;margin-top:8px}
+input[type=text]{box-sizing:border-box;width:100%;padding:9px;border:1px solid #8888;border-radius:7px}
+button{border:0;padding:9px 14px;border-radius:8px;font:inherit;cursor:pointer}
+button:first-child{background:#17634e;color:white}footer{margin:14px 0}a{color:inherit}
+</style>
+<header><strong>YoutubeWander</strong><label><input type="checkbox" id="enabled"> 启用</label></header>
+<p id="status">正在读取…</p>
+<form>
+<label for="interest">想探索的主题（选填）</label>
+<input type="text" maxlength="80" id="interest" placeholder="例如 歌手名 + 城市 + 饭拍">
+<small>主题会提交给 YouTube 搜索。留空时只用公共搜索、关联推荐和近期订阅。观看与曝光记录仅保存在本机。</small>
+<footer><button>保存并换一批</button><button type="button" id="clear">清除本地记录</button></footer>
+</form>
+<small id="note" role="status"></small>
+<small>3.0 预览版 · <a href="THIRD_PARTY_NOTICES.txt" target="_blank">开源致谢</a> · <a href="vendor/Reborn.LICENSE.txt" target="_blank">MIT 许可</a></small>
+<script src="popup.js"></script></html>
